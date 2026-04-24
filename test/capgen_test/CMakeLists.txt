@@ -94,3 +94,21 @@ set_tests_properties(ctest_capgen_host_integration_omp2
     PROPERTIES
     ENVIRONMENT "OMP_NUM_THREADS=2"
 )
+
+#------------------------------------------------------------------------------
+# Capgen golden-output regression tests. One ctest per fixture under
+# fixtures/. The harness runs ccpp_capgen with PYTHONHASHSEED=0 in a
+# tempdir and unified-diffs each generated .F90 against the checked-in
+# expected/*.F90. Per CP-D of the Phase 1 RUST_DESIGN.md plan.
+#
+# all_fortran_baseline is the single most important guard: its golden
+# was generated from post-Phase-1 capgen output that we previously
+# verified to be byte-identical to pre-Phase-1 output. A future change
+# that drifts the Fortran-only emission path will be caught here.
+foreach(_fixture all_fortran_baseline all_rust_minimal mixed_group two_rust_schemes)
+  add_test(
+    NAME capgen_golden_${_fixture}
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/golden_compare.py
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${_fixture}
+  )
+endforeach()
