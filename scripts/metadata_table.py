@@ -171,6 +171,11 @@ TABLE_TYPES = _SINGLETON_TABLE_TYPES + [SCHEME_HEADER_TYPE]
 HEADER_TYPES = TABLE_TYPES + ['local']
 UNKNOWN_PROCESS_TYPE = 'UNKNOWN'
 
+# Languages a metadata table may declare for its associated source.
+# Defaults to 'fortran' when the property is absent.
+TABLE_LANGUAGES = ['fortran', 'rust']
+DEFAULT_TABLE_LANGUAGE = 'fortran'
+
 _BLANK_LINE = re.compile(r"\s*[#;]")
 
 def blank_metadata_line(line):
@@ -397,6 +402,7 @@ class MetadataTable():
         self.__fortran_src_path = source_path
         self.__module_name = module
         self.__dependencies_path = dependencies_path
+        self.__language = DEFAULT_TABLE_LANGUAGE
         self.__sections = []
         self.__run_env = run_env
         if parse_object is None:
@@ -432,7 +438,8 @@ class MetadataTable():
                                        run_env, title=stitle,
                                        type_in=self.table_type, module=module,
                                        var_dict=var_dict, known_ddts=known_ddts,
-                                       skip_ddt_check=skip_ddt_check)
+                                       skip_ddt_check=skip_ddt_check,
+                                       table_language=self.__language)
                 self.__sections.append(sect)
             # end if
         else:
@@ -532,6 +539,13 @@ class MetadataTable():
                         self.__module_name = value
                     elif key == 'dependencies_path':
                         self.__dependencies_path = value
+                    elif key == 'language':
+                        if value.lower() not in TABLE_LANGUAGES:
+                            self.__pobj.add_syntax_err(
+                                "metadata table language", token=value)
+                        else:
+                            self.__language = value.lower()
+                        # end if
                     elif key == 'source_path':
                         self.__fortran_src_path = os.path.join(my_dirname, value)
                     elif key == 'kind_spec':
@@ -586,7 +600,8 @@ class MetadataTable():
                                               run_env, parse_object=self.__pobj,
                                               module=self.__module_name,
                                               known_ddts=known_ddts,
-                                              skip_ddt_check=skip_ddt_check)
+                                              skip_ddt_check=skip_ddt_check,
+                                              table_language=self.__language)
                     # Some table types only allow for one associated section
                     if ((len(self.__sections) == 1) and
                         (self.table_type in _SINGLETON_TABLE_TYPES)):
@@ -663,6 +678,12 @@ class MetadataTable():
     def fortran_source_path(self):
         """Return the Fortran source path for this table"""
         return self.__fortran_src_path
+
+    @property
+    def language(self):
+        """Return the source language for this table ('fortran' or 'rust').
+        Defaults to 'fortran' when the metadata file does not declare it."""
+        return self.__language
 
     @property
     def run_env(self):
@@ -812,7 +833,8 @@ class MetadataSection(ParseSource):
 
     def __init__(self, table_name, table_type, run_env, parse_object=None,
                  title=None, type_in=None, module=None, process_type=None,
-                 var_dict=None, known_ddts=None, skip_ddt_check=False):
+                 var_dict=None, known_ddts=None, skip_ddt_check=False,
+                 table_language=DEFAULT_TABLE_LANGUAGE):
         """Initialize a new MetadataSection object.
         If <parse_object> is not None, initialize from the current file and
         location in <parse_object>.
@@ -823,6 +845,9 @@ class MetadataSection(ParseSource):
         metadata header of which this section is a part. They must match
         the type and name of this section (once the name action has been
         removed, e.g., name = foo_init matches type foo).
+        <table_language> is the source language declared by the parent
+        MetadataTable ('fortran' or 'rust'). Each section reports its
+        parent table's language via the `language` property.
         """
         self.__pobj = parse_object
         self.__variables = None # In case __init__ crashes
@@ -832,6 +857,7 @@ class MetadataSection(ParseSource):
         self.__process_type = UNKNOWN_PROCESS_TYPE
         self.__section_valid = True
         self.__run_env = run_env
+        self.__language = table_language
         if parse_object is None:
             if title is not None:
                 self.__section_title = title
@@ -1474,6 +1500,13 @@ class MetadataSection(ParseSource):
     def run_env(self):
         """Return this section's CCPPFrameworkEnv object"""
         return self.__run_env
+
+    @property
+    def language(self):
+        """Return the source language of this section's parent table
+        ('fortran' or 'rust'). Defaults to 'fortran' when the metadata
+        file does not declare it."""
+        return self.__language
 
     @property
     def valid(self):

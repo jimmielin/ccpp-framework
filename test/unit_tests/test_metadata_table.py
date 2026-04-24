@@ -441,5 +441,48 @@ class MetadataTableTestCase(unittest.TestCase):
                 "kind_temp is already '['temp_r8', 'fmodule'],")
         self.assertTrue(emsg in str(context.exception), msg=str(context.exception))
 
+    def test_language_default_fortran(self):
+        """Test that language defaults to 'fortran' when not declared
+        in ccpp-table-properties, and is reported by both the table and
+        each of its sections."""
+        known_ddts = list()
+        filename = os.path.join(SAMPLE_FILES_DIR, "test_host.meta")
+
+        result = parse_metadata_file(filename, known_ddts,
+                                     self._DUMMY_RUN_ENV)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].language, "fortran")
+        for section in result[0].sections():
+            self.assertEqual(section.language, "fortran")
+
+    def test_language_rust(self):
+        """Test that `language = rust` round-trips through table parsing
+        and propagates to each MetadataSection."""
+        known_ddts = list()
+        filename = os.path.join(SAMPLE_FILES_DIR, "test_language_rust.meta")
+
+        result = parse_metadata_file(filename, known_ddts,
+                                     self._DUMMY_RUN_ENV)
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].language, "rust")
+        for section in result[0].sections():
+            self.assertEqual(section.language, "rust")
+
+    def test_language_invalid(self):
+        """Test that `language = banana` returns expected error"""
+        known_ddts = list()
+        filename = os.path.join(SAMPLE_FILES_DIR,
+                                "test_language_invalid.meta")
+
+        with self.assertRaises(Exception) as context:
+            _ = parse_metadata_file(filename, known_ddts,
+                                    self._DUMMY_RUN_ENV)
+
+        emsg = "Invalid metadata table language, 'banana', at "
+        self.assertTrue(emsg in str(context.exception),
+                        msg=str(context.exception))
+
 if __name__ == "__main__":
     unittest.main()

@@ -560,21 +560,42 @@ def parse_scheme_files(scheme_filenames, run_env, skip_ddt_check=False,
         mtables = parse_metadata_file(filename, known_ddts, run_env,
                                       skip_ddt_check=skip_ddt_check,
                                       relative_source_path=relative_source_path)
-        fortran_source_path = mtables[0].fortran_source_path
-        fort_file = find_associated_fortran_file(filename, fortran_source_path)
-        ftables, additional_routines = parse_fortran_file(fort_file, run_env)
-        # Check Fortran against metadata (will raise an exception on error)
+        scheme_source_path = mtables[0].fortran_source_path
+        # Branch on language: Rust schemes have no Fortran source to parse;
+        # the metadata is the contract. We only run a shallow regex check
+        # that the declared scheme entry-points exist as #[no_mangle]
+        # exports in the .rs source. Phase 1 (RUST_DESIGN.md §8.5).
+        scheme_language = mtables[0].language
         mheaders = list()
         for sect in [x.sections() for x in mtables]:
             mheaders.extend(sect)
         # end for
-        fheaders = list()
-        for sect in [x.sections() for x in ftables]:
-            fheaders.extend(sect)
-        # end for
-        check_fortran_against_metadata(mheaders, fheaders,
-                                       filename, fort_file, logger,
-                                       fortran_routines=additional_routines)
+        if scheme_language == 'rust':
+            from rust_tools import (find_associated_rust_file,
+                                    verify_rust_exports)
+            rust_src = find_associated_rust_file(filename, scheme_source_path)
+            if rust_src is not None:
+                verify_rust_exports(rust_src, mtables, logger)
+            else:
+                logger.info(
+                    "No .rs file found alongside {}; skipping export "
+                    "verification (cargo+linker will catch any "
+                    "signature mismatch).".format(filename))
+            # end if
+        else:
+            fort_file = find_associated_fortran_file(filename,
+                                                    scheme_source_path)
+            ftables, additional_routines = parse_fortran_file(fort_file,
+                                                              run_env)
+            # Check Fortran against metadata (raises on error)
+            fheaders = list()
+            for sect in [x.sections() for x in ftables]:
+                fheaders.extend(sect)
+            # end for
+            check_fortran_against_metadata(mheaders, fheaders,
+                                           filename, fort_file, logger,
+                                           fortran_routines=additional_routines)
+        # end if
         # Check for duplicate tables, then add to dict
         for table in mtables:
             if table.table_name in table_dict:

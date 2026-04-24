@@ -1136,6 +1136,11 @@ class Scheme(SuiteObject):
         self.__reverse_transforms = list()
         self._has_run_phase = True
         self.__optional_vars = list()
+        # Cached at analyze() time so write() can dispatch on language
+        # without re-resolving the metadata header. Stays None for
+        # schemes that have no run-phase entry point.
+        self.__header = None
+        self.__language = 'fortran'
         super().__init__(name, context, parent, run_env, active_call_list=True)
 
     def update_group_call_list_variable(self, var):
@@ -1194,13 +1199,27 @@ class Scheme(SuiteObject):
             raise ParseInternalError(estr.format(phase, self.name),
                                      context=self.__context)
         # end if
-        if my_header.module is None:
+        # Rust schemes have no Fortran module to `use`; the bind(C)
+        # interface block plays that role. Fortran schemes still
+        # require a module name as before. Per RUST_DESIGN.md §8.5.
+        self.__language = my_header.language
+        self.__header = my_header
+        if self.__language == 'fortran' and my_header.module is None:
             estr = 'No module found for subroutine, {}'
             raise ParseInternalError(estr.format(self.subroutine_name),
                                      context=self.__context)
         # end if
         scheme_mods = set()
-        scheme_mods.add((my_header.module, self.subroutine_name))
+        if self.__language == 'rust':
+            # The module slot is None so Group.write skips emission of
+            # `use <module>, only: <sub>` for this entry-point. The
+            # entry-point still appears in scheme_mods so that callers
+            # (Subcycle, TimeSplit, ...) carry it up to the Group.
+            scheme_mods.add((None, self.subroutine_name, 'rust'))
+            group.register_rust_header(my_header)
+        else:
+            scheme_mods.add((my_header.module, self.subroutine_name, 'fortran'))
+        # end if
         for var in my_header.variable_list():
             vstdname = var.get_prop_value('standard_name')
             def_val = var.get_prop_value('default_value')
@@ -1806,6 +1825,46 @@ class Scheme(SuiteObject):
         # Unused arguments are for consistent write interface
         # pylint: disable=unused-argument
         """Write code to call this Scheme to <outfile>"""
+        # Rust scheme Phase 1: scalar args only, no transforms / optional
+        # vars. The write_rust_scheme_call helper emits a self-contained
+        # `if (errcode == 0) then ... end if` block. Local FFI buffers
+        # have already been declared by Group.write in the surrounding
+        # subroutine's declaration section. Per RUST_DESIGN.md §8.4.
+        if self.__language == 'rust':
+            from rust_interface_writer import write_rust_scheme_call
+            cldicts = [self.__group, self.__group.call_list]
+            cldicts.extend(self.__group.suite_dicts())
+
+            def _lookup(sname):
+                """Resolve a scheme metadata var's standard_name to the
+                local_name visible in the Group subroutine. Mirrors
+                CallList.call_string lookup semantics: walk the cldicts
+                in order with any_scope=False so the call_list (which
+                holds the dummy arg names) is preferred over deeper
+                host-scope variables that share the standard name but
+                are not in scope inside the subroutine body."""
+                for d in cldicts:
+                    fvar = d.find_variable(standard_name=sname,
+                                           any_scope=False)
+                    if fvar is not None:
+                        return fvar.get_prop_value('local_name')
+                # end for
+                # Fall back to the scheme's own local_name; this should
+                # never happen for a well-formed metadata file because
+                # analyze() will have promoted the variable into the
+                # group's call_list, but emitting the scheme local_name
+                # produces a more diagnosable Fortran compile error than
+                # crashing here.
+                return sname
+            # end def
+
+            outfile.write('', indent)
+            outfile.write('! ---- Rust scheme: {0} ----'.format(
+                self.subroutine_name), indent)
+            write_rust_scheme_call(self.__header, outfile,
+                                   errcode, errmsg, indent, _lookup)
+            return
+        # end if
         # Dictionaries to try are our group, the group's call list,
         #    or our module
         cldicts = [self.__group, self.__group.call_list]
@@ -2238,6 +2297,13 @@ class Group(SuiteObject):
             add_to.add_part(new_item)
         # end for
         self._local_schemes = set()
+        # MetadataSection objects keyed by entry-point name, populated
+        # during analyze() for any Rust scheme in this group. Group.write()
+        # consults this dict to emit the bind(C) interface block. The
+        # parallel `_local_schemes` tuple stays shape-uniform (its module
+        # slot is None for Rust entries) so existing sort/modmax logic is
+        # undisturbed for Fortran-only groups. Per RUST_DESIGN.md §8.5.
+        self._rust_headers = {}
         self._host_vars = None
         self._host_ddts = None
         self._loop_var_matches = list()
@@ -2269,6 +2335,19 @@ class Group(SuiteObject):
         # end if
         self.add_call_list_variable(gvar, exists_ok=True)
         self.remove_variable(standard_name)
+
+    def register_rust_header(self, header):
+        """Record a Rust scheme's MetadataSection so Group.write can later
+        emit its bind(C) interface declaration. Called by Scheme.analyze
+        for Rust schemes only. Idempotent — re-registering the same
+        entry-point with the same header is a no-op."""
+        existing = self._rust_headers.get(header.title)
+        if existing is not None and existing is not header:
+            errmsg = ("Group {}: Rust scheme entry-point '{}' registered "
+                      "with two different headers")
+            raise ParseInternalError(errmsg.format(self.name, header.title))
+        # end if
+        self._rust_headers[header.title] = header
 
     def register_action(self, vaction):
         """Register any recognized <vaction> type for use during self.write.
@@ -2537,20 +2616,48 @@ class Group(SuiteObject):
         call_list = self.call_list.call_string()
         outfile.write(Group.__subhead.format(subname=subname, args=call_list),
                       indent)
-        # Write out any use statements
-        if self._local_schemes:
-            modmax = max([len(s[0]) for s in self._local_schemes])
+        # Write out any use statements. _local_schemes entries are
+        # uniform 3-tuples (module, sub_name, language). Rust entries
+        # carry module=None and are partitioned out so that modmax /
+        # alignment / sort order for Fortran-only groups is byte-
+        # identical to the pre-Phase-1 behavior. Per RUST_DESIGN.md §8.5.
+        fortran_schemes = [s for s in self._local_schemes
+                           if s[2] == 'fortran']
+        rust_schemes    = [s for s in self._local_schemes
+                           if s[2] == 'rust']
+        if fortran_schemes:
+            modmax = max([len(s[0]) for s in fortran_schemes])
         else:
             modmax = 0
         # end if
-        # Write out the scheme use statements
+        # Write out the scheme use statements (Fortran schemes only)
         scheme_use = 'use {},{} only: {}'
-        for scheme in sorted(self._local_schemes):
+        for scheme in sorted(fortran_schemes):
             smod = scheme[0]
             sname = scheme[1]
             slen = ' '*(modmax - len(smod))
             outfile.write(scheme_use.format(smod, slen, sname), indent+1)
         # end for
+        # Rust scheme group-level imports + bind(C) interface block.
+        # Emitted only if the group contains any Rust scheme so non-Rust
+        # groups remain byte-for-byte identical to today. RUST_DESIGN §8.4.
+        if rust_schemes:
+            from rust_interface_writer import (write_rust_interface_block,
+                                               group_uses_marshal_mod)
+            rust_headers = [self._rust_headers[s[1]] for s in rust_schemes]
+            outfile.write(
+                'use, intrinsic :: iso_c_binding, only: '
+                'c_int, c_bool, c_char, c_null_char, c_loc, c_ptr',
+                indent+1)
+            outfile.write('use ccpp_rust_kinds,     only: c_kind_phys',
+                          indent+1)
+            if group_uses_marshal_mod(rust_headers):
+                outfile.write(
+                    'use ccpp_rs_marshal_mod, only: '
+                    'ccpp_rs_marshal_string, ccpp_rs_unmarshal_string',
+                    indent+1)
+            # end if
+        # end if
         # Look for any DDT types
         call_vars = self.call_list.variable_list()
         all_vars = ([x[0] for x in subpart_allocate_vars.values()] +
@@ -2560,6 +2667,20 @@ class Group(SuiteObject):
         self._ddt_library.write_ddt_use_statements(all_vars, outfile,
                                                    indent+1, pad=modmax)
         outfile.write('', 0)
+        # Bind(C) interface block — one function declaration per Rust
+        # entry-point in this group. Placed in the group subroutine's
+        # declaration section (Fortran allows interface blocks here as
+        # well as at module level). RUST_DESIGN.md §8.4.
+        if rust_schemes:
+            outfile.write('! Rust scheme bind(C) interfaces', indent+1)
+            outfile.write('interface', indent+1)
+            for sub_name in sorted(s[1] for s in rust_schemes):
+                header = self._rust_headers[sub_name]
+                write_rust_interface_block(header, outfile, indent+2)
+            # end for
+            outfile.write('end interface', indent+1)
+            outfile.write('', 0)
+        # end if
         # Write out dummy arguments
         outfile.write('! Dummy arguments', indent+1)
         msg = 'Variables for {}: ({})'
@@ -2602,6 +2723,19 @@ class Group(SuiteObject):
         for (name, kind, dim, vtype) in pointer_var_set:
             var.write_ptr_def(outfile, indent+1, name,  kind, dim, vtype)
         # end for
+        # Local FFI buffers for any Rust schemes in this group. Must be
+        # in the declaration section (Fortran requires all declarations
+        # before any executable statement); the matching marshal/call/
+        # unmarshal block emitted by Scheme.write expects these names.
+        # Per RUST_DESIGN.md §8.4.1.
+        if rust_schemes:
+            from rust_interface_writer import write_rust_local_buffers
+            outfile.write('! Local FFI buffers for Rust schemes', indent+1)
+            for sub_name in sorted(s[1] for s in rust_schemes):
+                header = self._rust_headers[sub_name]
+                write_rust_local_buffers(header, outfile, indent+1)
+            # end for
+        # end if
         outfile.write('', 0)
         # Get error variable names
         if self.run_env.use_error_obj:
