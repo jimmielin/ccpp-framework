@@ -156,9 +156,8 @@ def write_rust_scheme_call(header, outfile, errcode, errmsg, indent,
     )
     last_idx = len(call_args) - 1
     for i, ca in enumerate(call_args):
-        suffix = "" if i == last_idx else ", &"
+        suffix = ")" if i == last_idx else ", &"
         outfile.write("     {0}{1}".format(ca, suffix), indent + 1)
-    outfile.write(")", indent + 1)
 
     # 4. Post-call unmarshals.
     post_marshals = []

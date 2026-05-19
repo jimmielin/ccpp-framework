@@ -60,7 +60,26 @@ program test
       'surface_air_pressure                ', &
       'ccpp_error_code                     ', &
       'ccpp_error_message                  ' /)
-  type(suite_info) :: test_suites(2)
+
+  ! Rust scheme test fixture (rust_test_suite, init-only). Compile +
+  ! link of its cap is the actual verification; this metadata block
+  ! exists only so the framework's check_list suite-count invariant
+  ! stays satisfied. tiny_rust args: pcnst, config_var (in);
+  ! errmsg, errflg (out).
+  character(len=cs), target :: test_parts3(1) = (/ 'rust_init       ' /)
+  character(len=cm), target :: test_invars3(2) = (/ &
+      'number_of_tracers                   ', &
+      'configuration_variable              ' /)
+  character(len=cm), target :: test_outvars3(2) = (/ &
+      'ccpp_error_code                     ', &
+      'ccpp_error_message                  ' /)
+  character(len=cm), target :: test_reqvars3(4) = (/ &
+      'number_of_tracers                   ', &
+      'configuration_variable              ', &
+      'ccpp_error_code                     ', &
+      'ccpp_error_message                  ' /)
+
+  type(suite_info) :: test_suites(3)
   logical :: run_okay
 
   ! Setup expected test suite info
@@ -74,6 +93,11 @@ program test
   test_suites(2)%suite_input_vars => test_invars2
   test_suites(2)%suite_output_vars => test_outvars2
   test_suites(2)%suite_required_vars => test_reqvars2
+  test_suites(3)%suite_name = 'rust_test_suite'
+  test_suites(3)%suite_parts => test_parts3
+  test_suites(3)%suite_input_vars => test_invars3
+  test_suites(3)%suite_output_vars => test_outvars3
+  test_suites(3)%suite_required_vars => test_reqvars3
 
   call test_host(run_okay, test_suites)
 

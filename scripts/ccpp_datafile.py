@@ -1072,6 +1072,8 @@ def _add_generated_files(parent, host_files, suite_files, ccpp_kinds, src_dir):
     entry.text = os.path.join(src_dir, "ccpp_hashable.F90")
     entry = ET.SubElement(utilities, "file")
     entry.text = os.path.join(src_dir, "ccpp_hash_table.F90")
+    entry = ET.SubElement(utilities, "file")
+    entry.text = os.path.join(src_dir, "ccpp_rs_marshal_mod.F90")
     host_elem = ET.SubElement(file_entry, "host_files")
     for hfile in host_files:
         entry = ET.SubElement(host_elem, "file")

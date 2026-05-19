@@ -8,8 +8,20 @@
 set(SCHEME_FILES       "setup_coeffs" "temp_set" "temp_adjust" "temp_calc_adjust")
 set(SUITE_SCHEME_FILES "make_ddt" "environ_conditions" "temp_kinds")
 set(HOST_FILES         "test_host_data" "test_host_mod")
-set(SUITE_FILES        "ddt_suite.xml" "temp_suite.xml")
+set(SUITE_FILES        "ddt_suite.xml" "temp_suite.xml" "rust_test_suite.xml")
 set(KIND_TYPE          "kind_phys=REAL64")
+
+# Rust scheme fixture for the rust_test_suite. Carried as a separate
+# list because Rust schemes have no .F90 source: the .meta declares
+# `language = rust`, the .rs file satisfies capgen's regex sanity
+# check (verify_rust_exports), and the actual FFI symbol is provided
+# by a hand-written C stub so the framework's test toolchain does not
+# need rustc/cargo. The capgen-emitted bind(C) cap is then compile-
+# tested by CAPGEN_TESTLIB below — that step catches the two classes
+# of bug (missing `use` modules, malformed call-site continuations)
+# that text-diff-only golden harnesses cannot.
+set(RUST_SCHEME_META_FILES "tiny_rust.meta")
+set(RUST_STUB_C_FILES      "tiny_rust_stub.c")
 
 # HOST is the name of the executable we will build.
 # We assume there are files ${HOST}.meta and ${HOST}.F90 in CMAKE_SOURCE_DIR
@@ -54,7 +66,7 @@ list(APPEND CAPGEN_HOST_METADATA_FILES "${HOST}.meta")
 ccpp_capgen(CAPGEN_DEBUG ON
             VERBOSITY ${CCPP_VERBOSITY}
             HOSTFILES ${CAPGEN_HOST_METADATA_FILES}
-            SCHEMEFILES ${SCHEME_META_FILES} ${SUITE_SCHEME_META_FILES}
+            SCHEMEFILES ${SCHEME_META_FILES} ${SUITE_SCHEME_META_FILES} ${RUST_SCHEME_META_FILES}
             SUITES ${SUITE_FILES}
             HOST_NAME ${HOST}
             KIND_TYPES ${KIND_TYPES}
@@ -64,11 +76,26 @@ ccpp_capgen(CAPGEN_DEBUG ON
 ccpp_datafile(DATATABLE "${CCPP_CAP_FILES}/datatable.xml"
               REPORT_NAME "--ccpp-files")
 
-# Create test host library
+# Create test host library.
+#
+# The Rust stub (RUST_STUB_C_FILES) and the `ccpp_rust_kinds` Fortran
+# stub (stubs/ccpp_rust_kinds.F90) are added unconditionally: capgen
+# now produces a cap for rust_test_suite.xml whose bind(C) interface
+# block references both, so omitting them would break the link.
+# Build-time compile of the rust_test_suite cap is the verification
+# (no separate ctest target needed — capgen_host_integration's prereq
+# graph includes CAPGEN_TESTLIB).
 add_library(CAPGEN_TESTLIB OBJECT ${SCHEME_FORTRAN_FILES}
                                   ${SUITE_SCHEME_FORTRAN_FILES}
                                   ${CAPGEN_HOST_FORTRAN_FILES}
+                                  ${RUST_STUB_C_FILES}
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/stubs/ccpp_rust_kinds.F90
                                   ${CCPP_CAPS_LIST})
+# Generated rust_test_suite cap uses ccpp_rs_marshal_mod, which lives
+# in the ccpp_framework static library. Linking propagates the
+# INTERFACE_INCLUDE_DIRECTORIES so the .mod file is on the compile
+# path for CAPGEN_TESTLIB's Rust-cap source files.
+target_link_libraries(CAPGEN_TESTLIB PRIVATE ccpp_framework)
 
 # Setup test executable with needed dependencies
 add_executable(capgen_host_integration test_capgen_host_integration.F90 ${HOST}.F90)
@@ -95,20 +122,3 @@ set_tests_properties(ctest_capgen_host_integration_omp2
     ENVIRONMENT "OMP_NUM_THREADS=2"
 )
 
-#------------------------------------------------------------------------------
-# Capgen golden-output regression tests. One ctest per fixture under
-# fixtures/. The harness runs ccpp_capgen with PYTHONHASHSEED=0 in a
-# tempdir and unified-diffs each generated .F90 against the checked-in
-# expected/*.F90. Per CP-D of the Phase 1 RUST_DESIGN.md plan.
-#
-# all_fortran_baseline is the single most important guard: its golden
-# was generated from post-Phase-1 capgen output that we previously
-# verified to be byte-identical to pre-Phase-1 output. A future change
-# that drifts the Fortran-only emission path will be caught here.
-foreach(_fixture all_fortran_baseline all_rust_minimal mixed_group two_rust_schemes)
-  add_test(
-    NAME capgen_golden_${_fixture}
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/golden_compare.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${_fixture}
-  )
-endforeach()

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<suite name="fixture_suite" version="1.0">
-  <group name="physics">
+<suite name="rust_test_suite" version="1.0">
+  <group name="rust_init">
     <scheme>tiny_rust</scheme>
   </group>
 </suite>
