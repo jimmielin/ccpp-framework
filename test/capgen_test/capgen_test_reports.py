@@ -31,7 +31,10 @@ _UTILITY_FILES = [os.path.join(_BUILD_DIR, "ccpp", "ccpp_kinds.F90"),
                   os.path.join(_SRC_DIR, "ccpp_constituent_prop_mod.F90"),
                   os.path.join(_SRC_DIR, "ccpp_scheme_utils.F90"),
                   os.path.join(_SRC_DIR, "ccpp_hashable.F90"),
-                  os.path.join(_SRC_DIR, "ccpp_hash_table.F90")]
+                  os.path.join(_SRC_DIR, "ccpp_hash_table.F90"),
+                  os.path.join(_SRC_DIR, "ccpp_rs_marshal_mod.F90"),
+                  os.path.join(_SRC_DIR, "ccpp_constituent_prop_ccapi.F90"),
+                  os.path.join(_SRC_DIR, "ccpp_scheme_utils_ccapi.F90")]
 _CCPP_FILES = _UTILITY_FILES + \
               [os.path.join(_BUILD_DIR, "ccpp", "test_host_ccpp_cap.F90"),
                os.path.join(_BUILD_DIR, "ccpp", "ccpp_ddt_suite_cap.F90"),

@@ -31,7 +31,13 @@ _UTILITY_FILES = [os.path.join(_BUILD_DIR, "ccpp", "ccpp_kinds.F90"),
                   os.path.join(_FRAMEWORK_DIR, "src",
                                "ccpp_scheme_utils.F90"),
                   os.path.join(_FRAMEWORK_DIR, "src", "ccpp_hashable.F90"),
-                  os.path.join(_FRAMEWORK_DIR, "src", "ccpp_hash_table.F90")]
+                  os.path.join(_FRAMEWORK_DIR, "src", "ccpp_hash_table.F90"),
+                  os.path.join(_FRAMEWORK_DIR, "src",
+                               "ccpp_rs_marshal_mod.F90"),
+                  os.path.join(_FRAMEWORK_DIR, "src",
+                               "ccpp_constituent_prop_ccapi.F90"),
+                  os.path.join(_FRAMEWORK_DIR, "src",
+                               "ccpp_scheme_utils_ccapi.F90")]
 _CCPP_FILES = _UTILITY_FILES + _HOST_FILES + _SUITE_FILES
 _DEPENDENCIES = [""]
 _PROCESS_LIST = [""]

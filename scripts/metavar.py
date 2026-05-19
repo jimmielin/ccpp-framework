@@ -1023,13 +1023,19 @@ class Var:
         return (conditional, vars_needed)
 
     def write_def(self, outfile, indent, wdict, allocatable=False, target=False,
-                  dummy=False, add_intent=None, extra_space=0, public=False):
+                  dummy=False, add_intent=None, extra_space=0, public=False,
+                  contiguous=False):
         """Write the definition line for the variable to <outfile>.
         If <dummy> is True, include the variable's intent.
         If <dummy> is True but the variable has no intent, add the
         intent indicated by <add_intent>. This is intended for host model
         variables and it is an error to not pass <add_intent> if <dummy>
-        is True and the variable has no intent property."""
+        is True and the variable has no intent property.
+        If <contiguous> is True and the variable has at least one
+        dimension, add the ``contiguous`` attribute. This is used by
+        Group.write for dummies passed by reference to Rust schemes via
+        c_loc (RUST_DESIGN.md §9.1) — the Fortran compiler is then
+        responsible for stride-1 enforcement at the caller site."""
         stdname = self.get_prop_value('standard_name')
         if stdname in CCPP_CONSTANT_VARS:
             # There is no declaration line for a constant
@@ -1095,6 +1101,13 @@ class Var:
                 intent_str += 'target, optional '
             else:
                 intent_str = f"intent({intent}){' '*(5 - len(intent))}"
+            # end if
+            if contiguous and dims and not alloval:
+                # Append contiguous + target for arrays passed by
+                # reference to Rust schemes via c_loc. Target is
+                # required because Fortran's c_loc demands a POINTER
+                # or TARGET argument. RUST_DESIGN.md §9.1.
+                intent_str = intent_str.rstrip() + ', contiguous, target '
             # end if
         elif not dummy:
             intent_str = ' '*20
@@ -1918,15 +1931,22 @@ class VarDictionary(OrderedDict):
         return plist
 
     def declare_variables(self, outfile, indent, dummy=False,
-                          std_vars=True, loop_vars=True, consts=True):
-        """Write out the declarations for this dictionary's variables"""
+                          std_vars=True, loop_vars=True, consts=True,
+                          contiguous_vars=None):
+        """Write out the declarations for this dictionary's variables.
+        If <contiguous_vars> is a set/iterable of standard_names, those
+        variables receive the Fortran ``contiguous`` attribute. Used by
+        Group.write for dummies consumed by Rust schemes via c_loc."""
+        if contiguous_vars is None:
+            contiguous_vars = set()
         for standard_name in self.keys():
             var = self.find_variable(standard_name=standard_name,
                                      any_scope=False)
             if self.include_var_in_list(var, std_vars=std_vars,
                                         loop_vars=loop_vars, consts=consts):
-                self[standard_name].write_def(outfile, indent, self,
-                                              dummy=dummy)
+                self[standard_name].write_def(
+                    outfile, indent, self, dummy=dummy,
+                    contiguous=(standard_name in contiguous_vars))
             # end if
         # end for
 

@@ -13,10 +13,11 @@ The actual class is `MetadataSection` in metadata_table.py. The names
 are interchangeable for the purposes of this module — every parameter
 named `header` below is a MetadataSection.
 
-Phase 1 scope (per RUST_DESIGN.md §8.8): scalar types only. Arrays,
-DDTs, and the constituent property façade are deferred to Phase 2.
-This writer raises CCPPError if asked to emit a non-scalar interface,
-preventing silent miscompilation against an unsupported variable.
+Phase 2 scope (per RUST_DESIGN.md §9.1): scalars + 2D arrays of
+real(kind_phys) + the ccpp_constituent_prop_ptr_t DDT (opaque handle).
+3D+ arrays and additional DDTs are deferred to Phase 3. This writer
+raises CCPPError if asked to emit an interface for an unsupported
+type/rank combination, preventing silent miscompilation.
 """
 
 from parse_tools import CCPPError
@@ -50,7 +51,7 @@ _DEFAULT_CHAR_LEN = 512
 # ---------------------------------------------------------------------------
 # Public entry points
 # ---------------------------------------------------------------------------
-def write_rust_interface_block(header, outfile, indent):
+def write_rust_interface_block(header, outfile, indent, lookup_strict):
     """Emit one `function ... bind(C, ...)` declaration for `header`
     inside the enclosing module-level `interface ... end interface`
     block.
@@ -60,11 +61,15 @@ def write_rust_interface_block(header, outfile, indent):
     error code as its function result (matching the Rust `extern "C" fn
     <name>(...) -> c_int` ABI in the scheme source).
     """
-    args = _interface_arg_names(header)
+    scheme_args = _scheme_args(header)
+    hoisted_dims = _collect_hoisted_dims(scheme_args, lookup_strict, header)
+    arg_names = ([lname for (_, lname) in hoisted_dims]
+                 + _interface_arg_names(header))
     title = header.title
 
     outfile.write(
-        "function {0}_c({1}) result(errflg) &".format(title, ", ".join(args)),
+        "function {0}_c({1}) result(errflg) &".format(
+            title, ", ".join(arg_names)),
         indent,
     )
     outfile.write(
@@ -75,7 +80,14 @@ def write_rust_interface_block(header, outfile, indent):
         "import :: c_int, c_bool, c_char, c_ptr, c_kind_phys",
         indent + 1,
     )
-    for var in _scheme_args(header):
+    # Hoisted dim scalars come first in the bind(C) declaration block,
+    # mirroring their position in the argument list.
+    for (_, lname) in hoisted_dims:
+        outfile.write(
+            "integer(c_int),  value :: {0}".format(lname),
+            indent + 1,
+        )
+    for var in scheme_args:
         outfile.write(_fortran_ffi_decl(var), indent + 1)
     outfile.write("integer(c_int) :: errflg", indent + 1)
     outfile.write("end function {0}_c".format(title), indent)
@@ -105,7 +117,7 @@ def write_rust_local_buffers(header, outfile, indent):
 
 
 def write_rust_scheme_call(header, outfile, errcode, errmsg, indent,
-                           lookup_local_name):
+                           lookup_local_name, lookup_strict):
     """Emit the per-call prologue/call/epilogue inside a Group
     subroutine body. Local FFI buffers must already have been declared
     by write_rust_local_buffers in the surrounding declaration section.
@@ -147,8 +159,14 @@ def write_rust_scheme_call(header, outfile, errcode, errmsg, indent,
         outfile.write("", indent + 1)
 
     # 3. The bind(C) call. Built as a continued line for readability,
-    #    matching the §8.4.1 example.
-    call_args = [_call_site_arg(v, title, lookup_local_name) for v in args]
+    #    matching the §8.4.1 example. Hoisted-dim values appear first
+    #    in the call, matching their position in the interface decl.
+    hoisted_dims = _collect_hoisted_dims(args, lookup_strict, header)
+    hoisted_call_args = [
+        "int({0}, c_int)".format(lname) for (_, lname) in hoisted_dims
+    ]
+    call_args = (hoisted_call_args
+                 + [_call_site_arg(v, title, lookup_local_name) for v in args])
     outfile.write("! Call Rust scheme", indent + 1)
     outfile.write(
         "{0} = {1}_c( &".format(errcode, title),
@@ -190,6 +208,26 @@ def group_uses_marshal_mod(rust_headers):
     return False
 
 
+def collect_rust_array_standard_names(rust_headers):
+    """Return the set of standard_names that at least one Rust scheme in
+    the group consumes as a 2D array. Group.write uses this set to mark
+    the matching dummy arguments `contiguous` in the enclosing
+    subroutine's argument list, so the actual array pointer passed via
+    `c_loc(...)` is guaranteed to be stride-1.
+
+    Restricting to "only stdnames consumed by Rust schemes" is what
+    keeps Fortran-only groups byte-identical to the pre-Phase-2
+    baseline (CP-H verification gate G2).
+    """
+    snames = set()
+    for header in rust_headers:
+        for var in _scheme_args(header):
+            dims = var.get_dimensions()
+            if dims and len(dims) >= 1:
+                snames.add(var.get_prop_value("standard_name"))
+    return snames
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -208,16 +246,109 @@ def _scheme_args(header):
 
 def _interface_arg_names(header):
     """Return the bind(C) function's argument-name list in
-    declaration order. errmsg becomes `<lname>_buf, <lname>_len`."""
+    declaration order. errmsg becomes `<lname>_buf, <lname>_len`;
+    1/2/3D real arrays become a single `<lname>_ptr` (their extents
+    are hoisted out to separate scalar args — see
+    `_collect_hoisted_dims`); cprops DDTs become `<lname>_hdl,
+    <lname>_count` (the count is the DDT-specific escape valve and is
+    NOT hoisted, since `number_of_ccpp_constituents` has no
+    cross-host scalar binding convention)."""
     names = []
     for var in _scheme_args(header):
         lname = var.get_prop_value("local_name")
-        if var.get_prop_value("standard_name") == _ERRMSG_SNAME:
+        sname = var.get_prop_value("standard_name")
+        vtype = var.get_prop_value("type")
+        vkind = var.get_prop_value("kind") or None
+        dims = var.get_dimensions()
+        if sname == _ERRMSG_SNAME:
             names.append(lname + "_buf")
             names.append(lname + "_len")
+        elif vtype == "ccpp_constituent_prop_ptr_t":
+            names.append(lname + "_hdl")
+            names.append(lname + "_count")
+        elif (dims and 1 <= len(dims) <= 3
+              and vtype == "real" and vkind == "kind_phys"):
+            names.append(lname + "_ptr")
         else:
             names.append(lname)
     return names
+
+
+def _collect_hoisted_dims(args, lookup_strict, header):
+    """Return an ordered, deduplicated list of `(dim_standard_name,
+    hoisted_local_name)` tuples for every distinct dimension used by
+    1/2/3D real(kind_phys) array dummies in `args`.
+
+    Hoisting moves per-array dimension extents (formerly emitted as
+    `<lname>_d1, _d2, _d3`) into shared scalar arguments at the head
+    of the bind(C) signature. The hoisted scalar's Fortran name is
+    whatever the cap's scope already calls that standard_name, found
+    via `lookup_strict` (typically a host-registered scalar like
+    `pver` for `vertical_layer_dimension`, or a scheme arg like
+    `ncol` for `horizontal_loop_extent`).
+
+    Dedup rules:
+    - One entry per unique dimension standard_name, ordered by first
+      appearance among array dummies.
+    - Skip any standard_name that already appears as an explicit
+      scalar arg of this scheme — that arg's value is already
+      available in the bind(C) signature.
+
+    Fails loudly (raises CCPPError) when an array dimension's
+    standard_name has no scalar in scope. This applies uniformly to
+    every dim — including `number_of_ccpp_constituents`. Schemes that
+    use a constituent dim must therefore declare an explicit scalar
+    arg with `standard_name = number_of_ccpp_constituents` (the
+    local_name in the scheme's arg-table is up to the scheme author;
+    pcnst, ncnst, num_const, etc. all work).
+
+    The cprops handle keeps its own per-handle `_count` (no
+    interaction with hoisting) because the DDT count is a property
+    of the handle, not of the constituent array.
+    """
+    explicit_scalar_snames = {
+        v.get_prop_value("standard_name")
+        for v in args
+        if not v.get_dimensions()
+        and v.get_prop_value("type") != "ccpp_constituent_prop_ptr_t"
+    }
+
+    seen = set(explicit_scalar_snames)
+    hoisted = []
+    for var in args:
+        vtype = var.get_prop_value("type")
+        vkind = var.get_prop_value("kind") or None
+        dims = var.get_dimensions()
+        if not dims:
+            continue
+        if not (vtype == "real" and vkind == "kind_phys"
+                and 1 <= len(dims) <= 3):
+            continue
+        for dim_expr in dims:
+            dim_sname = dim_expr.split(":")[-1].strip()
+            if dim_sname in seen:
+                continue
+            seen.add(dim_sname)
+            local_name = lookup_strict(dim_sname)
+            if local_name is None:
+                emsg = (
+                    "Rust scheme '{0}' argument '{1}' (standard_name "
+                    "'{2}') has dimension standard_name '{3}' which is "
+                    "not bound to a scalar in the cap's scope. Hoisted "
+                    "dimensions require either a host-registered scalar "
+                    "or an explicit scheme argument with that "
+                    "standard_name. Add a scalar binding to the host "
+                    "metadata (preferred) or to this scheme's "
+                    "arg-table."
+                ).format(
+                    header.title,
+                    var.get_prop_value("local_name"),
+                    var.get_prop_value("standard_name"),
+                    dim_sname,
+                )
+                raise CCPPError(emsg)
+            hoisted.append((dim_sname, local_name))
+    return hoisted
 
 
 def _fortran_ffi_decl(var):
@@ -230,12 +361,30 @@ def _fortran_ffi_decl(var):
     dims = var.get_dimensions()
 
     if dims:
-        emsg = (
-            "Rust scheme arguments with non-scalar dimensions are a "
-            "Phase 2 feature (RUST_DESIGN.md §9.1). Argument '{0}' "
-            "(standard_name {1}) has dimensions {2}."
-        ).format(lname, sname, dims)
-        raise CCPPError(emsg)
+        # Phase 2: 1D, 2D, and 3D arrays of real(kind_phys). The actual
+        # array is passed as (c_ptr, d1, ..., dN); the Rust side
+        # reassembles it via ccpp_rs::Field{1,2,3}D::from_raw.
+        # Per RUST_DESIGN.md §9.1.
+        if vtype == "ccpp_constituent_prop_ptr_t":
+            # Treated below alongside the scalar DDT case — the opaque-
+            # handle path uses (c_ptr, count) which mirrors the array
+            # layout but with an integer count instead of explicit
+            # extents.
+            pass
+        elif vtype == "real" and vkind == "kind_phys" and 1 <= len(dims) <= 3:
+            # Extents are emitted once each as hoisted scalar args at
+            # the head of the bind(C) signature (see
+            # _collect_hoisted_dims); the per-array decl is just the
+            # opaque pointer to the array data.
+            return ["type(c_ptr),     value :: {0}_ptr".format(lname)]
+        else:
+            emsg = (
+                "Rust scheme argument '{0}' (standard_name {1}) has "
+                "dimensions {2} of type/kind ({3}/{4}); only 1D, 2D, "
+                "and 3D arrays of real(kind_phys) are supported in "
+                "Phase 2 (RUST_DESIGN.md §9.1)."
+            ).format(lname, sname, dims, vtype, vkind)
+            raise CCPPError(emsg)
 
     if vtype == "character":
         # Special case: errmsg gets two args (buf + len). All other
@@ -247,11 +396,15 @@ def _fortran_ffi_decl(var):
         ]
 
     if vtype == "ccpp_constituent_prop_ptr_t":
-        emsg = (
-            "Rust scheme DDT arguments are a Phase 2 feature "
-            "(RUST_DESIGN.md §7.6). Argument '{0}' (standard_name {1})."
-        ).format(lname, sname)
-        raise CCPPError(emsg)
+        # Opaque-handle DDT pass: (c_ptr to array of cprops) + integer
+        # count. Rust reassembles via ccpp_rs::ConstituentProps::from_raw.
+        # The framework-side façade module ccpp_constituent_prop_ccapi.F90
+        # provides bind(C) getter functions that Rust calls back into to
+        # access individual property fields. Per RUST_DESIGN.md §7.6.2.
+        return [
+            "type(c_ptr),     value :: {0}_hdl".format(lname),
+            "integer(c_int),  value :: {0}_count".format(lname),
+        ]
 
     key = (vtype, vkind if vkind else None)
     if key not in _TYPE_MAP:
@@ -273,6 +426,13 @@ def _needs_local_buffer(var):
     surrounding subroutine for this variable."""
     vtype = var.get_prop_value("type")
     intent = var.get_prop_value("intent")
+    dims = var.get_dimensions()
+    if dims:
+        # Arrays and DDTs (cprops handle) are passed by reference via
+        # c_loc; no local C-ABI buffer needed.
+        return False
+    if vtype == "ccpp_constituent_prop_ptr_t":
+        return False
     if vtype == "character":
         return True
     if vtype == "logical":
@@ -319,9 +479,13 @@ def _pre_marshal_stmts(var, title, errmsg_lname, lookup_local_name):
     intent = var.get_prop_value("intent")
     sname = var.get_prop_value("standard_name")
     lname = var.get_prop_value("local_name")
+    dims = var.get_dimensions()
     name = "{0}_{1}".format(title, lname)
     in_scope = lookup_local_name(sname)
 
+    if dims or vtype == "ccpp_constituent_prop_ptr_t":
+        # Arrays / DDTs are passed by reference (c_loc) with no marshal.
+        return []
     if sname == _ERRMSG_SNAME:
         # Always blank the buffer prior to the call so the Rust side
         # observes a well-defined initial state.
@@ -340,9 +504,11 @@ def _pre_marshal_stmts(var, title, errmsg_lname, lookup_local_name):
 def _call_site_arg(var, title, lookup_local_name):
     """Return the argument expression to pass at the call site."""
     vtype = var.get_prop_value("type")
+    vkind = var.get_prop_value("kind") or None
     intent = var.get_prop_value("intent")
     sname = var.get_prop_value("standard_name")
     lname = var.get_prop_value("local_name")
+    dims = var.get_dimensions()
     name = "{0}_{1}".format(title, lname)
     in_scope = lookup_local_name(sname)
 
@@ -350,6 +516,17 @@ def _call_site_arg(var, title, lookup_local_name):
         # errmsg expands to two call arguments, joined here so the
         # caller's continuation logic stays linear.
         return "{0}_cbuf, &\n     int(size({0}_cbuf), c_int)".format(name)
+    if vtype == "ccpp_constituent_prop_ptr_t":
+        # The host-side variable is itself an array of cprops; pass its
+        # c_loc plus its size as the (handle, count) pair.
+        return ("c_loc({0}), &\n"
+                "     int(size({0}), c_int)").format(in_scope)
+    if (dims and 1 <= len(dims) <= 3
+            and vtype == "real" and vkind == "kind_phys"):
+        # Extents are passed once each via the hoisted-dim prefix in
+        # write_rust_scheme_call; per-array call site emits only the
+        # data pointer.
+        return "c_loc({0})".format(in_scope)
     if vtype == "logical":
         return "{0}_c".format(name)
     if vtype == "integer":
@@ -364,7 +541,7 @@ def _call_site_arg(var, title, lookup_local_name):
         # Non-errmsg character scalars: same buf+len pair.
         return "{0}_cbuf, &\n     int(size({0}_cbuf), c_int)".format(name)
     raise CCPPError(
-        "Internal error: no Phase 1 call-site marshaling for "
+        "Internal error: no Phase 2 call-site marshaling for "
         "variable '{0}' (type {1}, standard_name {2})".format(lname, vtype, sname)
     )
 
@@ -376,9 +553,13 @@ def _post_marshal_stmts(var, title, errcode_lname, errmsg_lname,
     intent = var.get_prop_value("intent")
     sname = var.get_prop_value("standard_name")
     lname = var.get_prop_value("local_name")
+    dims = var.get_dimensions()
     name = "{0}_{1}".format(title, lname)
     in_scope = lookup_local_name(sname)
 
+    if dims or vtype == "ccpp_constituent_prop_ptr_t":
+        # Arrays / DDTs were passed by reference; no unmarshal needed.
+        return []
     if sname == _ERRMSG_SNAME:
         # Per RUST_DESIGN.md §8.4.2 (mixed-group rules, item 5):
         # only overwrite the host's errmsg if the Rust scheme actually

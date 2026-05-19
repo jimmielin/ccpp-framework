@@ -1858,11 +1858,43 @@ class Scheme(SuiteObject):
                 return sname
             # end def
 
+            def _lookup_strict(sname):
+                """Resolve `sname` to a local_name reachable from the
+                Group subroutine. Used by the hoisted-dimension path so
+                capgen can fail loudly when an array dimension is not
+                backed by ANY scalar in the cap's scope.
+
+                Two-pass to avoid leaking a binding from a sibling
+                subroutine's scope: pass 1 walks cldicts with
+                any_scope=False so a dummy arg of *this* subroutine
+                (e.g. `nz` for vertical_layer_dimension) wins over a
+                same-standard-name var that happens to live in a
+                parent/sibling scope (e.g. `pver` declared in another
+                subroutine's call_list). Pass 2 then permits
+                any_scope=True so host-imported scalars reachable via
+                the cap's `use` statements are still findable.
+                Returns None on miss."""
+                for d in cldicts:
+                    fvar = d.find_variable(standard_name=sname,
+                                           any_scope=False)
+                    if fvar is not None:
+                        return fvar.get_prop_value('local_name')
+                # end for
+                for d in cldicts:
+                    fvar = d.find_variable(standard_name=sname,
+                                           any_scope=True)
+                    if fvar is not None:
+                        return fvar.get_prop_value('local_name')
+                # end for
+                return None
+            # end def
+
             outfile.write('', indent)
             outfile.write('! ---- Rust scheme: {0} ----'.format(
                 self.subroutine_name), indent)
             write_rust_scheme_call(self.__header, outfile,
-                                   errcode, errmsg, indent, _lookup)
+                                   errcode, errmsg, indent,
+                                   _lookup, _lookup_strict)
             return
         # end if
         # Dictionaries to try are our group, the group's call list,
@@ -2643,8 +2675,11 @@ class Group(SuiteObject):
         # groups remain byte-for-byte identical to today. RUST_DESIGN §8.4.
         if rust_schemes:
             from rust_interface_writer import (write_rust_interface_block,
-                                               group_uses_marshal_mod)
+                                               group_uses_marshal_mod,
+                                               collect_rust_array_standard_names)
             rust_headers = [self._rust_headers[s[1]] for s in rust_schemes]
+            rust_contiguous_snames = collect_rust_array_standard_names(
+                rust_headers)
             outfile.write(
                 'use, intrinsic :: iso_c_binding, only: '
                 'c_int, c_bool, c_char, c_null_char, c_loc, c_ptr',
@@ -2657,6 +2692,8 @@ class Group(SuiteObject):
                     'ccpp_rs_marshal_string, ccpp_rs_unmarshal_string',
                     indent+1)
             # end if
+        else:
+            rust_contiguous_snames = set()
         # end if
         # Look for any DDT types
         call_vars = self.call_list.variable_list()
@@ -2672,11 +2709,42 @@ class Group(SuiteObject):
         # declaration section (Fortran allows interface blocks here as
         # well as at module level). RUST_DESIGN.md §8.4.
         if rust_schemes:
+            # Build the same strict-lookup closure used by Scheme.write
+            # (suite_objects.py:Scheme.write) so the interface-block
+            # emission can resolve array dimensions to in-scope scalars
+            # and fail loudly when no binding exists. cldicts mirrors
+            # the scope visible inside this Group subroutine.
+            iface_cldicts = [self, self.call_list]
+            iface_cldicts.extend(self.suite_dicts())
+
+            def _iface_lookup_strict(sname):
+                # Two-pass like Scheme.write's _lookup_strict: prefer a
+                # binding in this subroutine's own scope (any_scope=False)
+                # over a same-standard-name var that lives in a sibling
+                # subroutine's call_list reachable via parent walk. Pass
+                # 2 enables any_scope=True so host-imported scalars
+                # remain findable. Returns None on miss.
+                for d in iface_cldicts:
+                    fvar = d.find_variable(standard_name=sname,
+                                           any_scope=False)
+                    if fvar is not None:
+                        return fvar.get_prop_value('local_name')
+                # end for
+                for d in iface_cldicts:
+                    fvar = d.find_variable(standard_name=sname,
+                                           any_scope=True)
+                    if fvar is not None:
+                        return fvar.get_prop_value('local_name')
+                # end for
+                return None
+            # end def
+
             outfile.write('! Rust scheme bind(C) interfaces', indent+1)
             outfile.write('interface', indent+1)
             for sub_name in sorted(s[1] for s in rust_schemes):
                 header = self._rust_headers[sub_name]
-                write_rust_interface_block(header, outfile, indent+2)
+                write_rust_interface_block(header, outfile, indent+2,
+                                           _iface_lookup_strict)
             # end for
             outfile.write('end interface', indent+1)
             outfile.write('', 0)
@@ -2688,7 +2756,8 @@ class Group(SuiteObject):
             self.run_env.logger.isEnabledFor(logging.DEBUG)):
             self.run_env.logger.debug(msg.format(self.name, call_vars))
         # end if
-        self.call_list.declare_variables(outfile, indent+1, dummy=True)
+        self.call_list.declare_variables(outfile, indent+1, dummy=True,
+                                         contiguous_vars=rust_contiguous_snames)
         # DECLARE local variables
         if subpart_allocate_vars or subpart_scalar_vars or subpart_optional_vars:
             outfile.write('\n! Local Variables', indent+1)

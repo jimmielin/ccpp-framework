@@ -17,6 +17,33 @@
   dimensions = ()
   type = logical
   intent = in
+[ ps ]
+  standard_name = surface_air_pressure
+  units = Pa
+  dimensions = (horizontal_dimension)
+  type = real
+  kind = kind_phys
+  intent = in
+[ u ]
+  standard_name = eastward_wind
+  units = m s-1
+  dimensions = (horizontal_dimension, vertical_layer_dimension)
+  type = real
+  kind = kind_phys
+  intent = in
+[ q ]
+  standard_name = constituent_mixing_ratio
+  units = kg kg-1 moist or dry air depending on type
+  dimensions = (horizontal_dimension, vertical_layer_dimension, number_of_tracers)
+  type = real
+  kind = kind_phys
+  intent = in
+[ const_props ]
+  standard_name = ccpp_constituent_properties
+  units = none
+  type = ccpp_constituent_prop_ptr_t
+  dimensions = (number_of_ccpp_constituents)
+  intent = in
 [ errmsg ]
   standard_name = ccpp_error_message
   units = none

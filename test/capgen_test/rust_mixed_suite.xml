@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- Mixed Rust+Fortran SDF. Verifies that capgen produces a single
+     group subroutine where both a Fortran scheme's _init phase
+     (environ_conditions) and a Rust scheme's _init phase (tiny_rust)
+     coexist with correct interface emission for each. Per
+     RUST_DESIGN.md §8.4.2 (mixed-group rules). -->
+<suite name="rust_mixed_suite" version="1.0">
+  <group name="mixed_init">
+    <scheme>environ_conditions</scheme>
+    <scheme>tiny_rust</scheme>
+  </group>
+</suite>

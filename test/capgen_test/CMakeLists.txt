@@ -90,6 +90,7 @@ add_library(CAPGEN_TESTLIB OBJECT ${SCHEME_FORTRAN_FILES}
                                   ${CAPGEN_HOST_FORTRAN_FILES}
                                   ${RUST_STUB_C_FILES}
                                   ${CMAKE_CURRENT_SOURCE_DIR}/stubs/ccpp_rust_kinds.F90
+                                  ${CMAKE_SOURCE_DIR}/src/ccpp_constituent_prop_ccapi.F90
                                   ${CCPP_CAPS_LIST})
 # Generated rust_test_suite cap uses ccpp_rs_marshal_mod, which lives
 # in the ccpp_framework static library. Linking propagates the
