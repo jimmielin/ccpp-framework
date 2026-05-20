@@ -2,14 +2,14 @@
 !! @brief bind(C) façade exposing `ccpp_scheme_utils` helpers to Rust
 !!        CCPP schemes.
 !!
-!! Phase 2 scope: a single function, `ccpp_scheme_constituent_index`,
-!! wrapping `ccpp_constituent_index`. Rust schemes pass a NUL-padded
-!! standard_name buffer; the façade unmarshals it into a Fortran
-!! string, calls the Fortran lookup, and returns the resulting index
-!! plus errcode/errmsg. The lookup is keyed off the module-private
-!! `constituent_obj` pointer initialized at host-side framework init
-!! (`ccpp_initialize_constituent_ptr`); no opaque handle is needed at
-!! the FFI boundary.
+!! Currently exposes a single function,
+!! `ccpp_scheme_constituent_index`, wrapping `ccpp_constituent_index`.
+!! Rust schemes pass a NUL-padded standard_name buffer; the façade
+!! unmarshals it into a Fortran string, calls the Fortran lookup, and
+!! returns the resulting index plus errcode/errmsg. The lookup is
+!! keyed off the module-private `constituent_obj` pointer initialized
+!! at host-side framework init (`ccpp_initialize_constituent_ptr`);
+!! no opaque handle is needed at the FFI boundary.
 !!
 !! Failure-path contract: if the standard_name is not registered,
 !! `ccpp_constituent_index` returns a non-zero errcode AND sets
@@ -33,7 +33,9 @@ module ccpp_scheme_utils_ccapi
                                   ccpp_rs_unmarshal_string
 
    implicit none
-   public
+   private
+
+   public :: ccpp_scheme_constituent_index
 
 contains
 

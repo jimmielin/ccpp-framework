@@ -1,30 +1,27 @@
 """Capgen-side emission of the Fortran glue for Rust scheme calls.
 
-This module implements RUST_DESIGN.md §8.4 (the "what capgen emits"
-contract) and §7.1 (the type mapping between CCPP metadata and the C
-ABI). It is the only place in the framework that knows the layout of
-the bind(C) interface block and the per-call marshal/unmarshal
-prologue/epilogue. Everything else in the capgen pipeline either
-computes "is this a Rust scheme?" (suite_objects.py / ccpp_capgen.py)
-or sequences calls through the standard SuiteObject.write hooks.
+This module is the single source of truth for two things: the layout
+of the bind(C) interface block emitted for a Rust scheme, and the
+per-call marshal/unmarshal prologue/epilogue that wraps each call.
+Everything else in the capgen pipeline either computes "is this a
+Rust scheme?" (suite_objects.py / ccpp_capgen.py) or sequences calls
+through the standard SuiteObject.write hooks.
 
-NOMENCLATURE: RUST_DESIGN.md refers to "MetadataHeader" objects.
-The actual class is `MetadataSection` in metadata_table.py. The names
-are interchangeable for the purposes of this module — every parameter
-named `header` below is a MetadataSection.
+Every parameter named `header` below is a `MetadataSection`
+(metadata_table.py).
 
-Phase 2 scope (per RUST_DESIGN.md §9.1): scalars + 2D arrays of
-real(kind_phys) + the ccpp_constituent_prop_ptr_t DDT (opaque handle).
-3D+ arrays and additional DDTs are deferred to Phase 3. This writer
-raises CCPPError if asked to emit an interface for an unsupported
-type/rank combination, preventing silent miscompilation.
+Currently supported scheme-argument shapes: scalars, 1/2/3D arrays of
+real(kind_phys), the ccpp_constituent_prop_ptr_t DDT (opaque handle),
+and character/logical scalars (via marshal helpers). Any unsupported
+type/rank combination causes a CCPPError at emit time so silent
+miscompilation cannot happen.
 """
 
 from parse_tools import CCPPError
 
 
 # ---------------------------------------------------------------------------
-# Phase-1 type map. Maps (metadata_type, metadata_kind) to the Fortran
+# Scalar type map. Maps (metadata_type, metadata_kind) to the Fortran
 # bind(C) base type. `kind = None` matches a metadata variable that
 # omits the kind property (the common case for plain integers/logicals).
 # ---------------------------------------------------------------------------
@@ -57,9 +54,9 @@ def write_rust_interface_block(header, outfile, indent, lookup_strict):
     block.
 
     The declared function takes the metadata's argument list converted
-    to ISO_C_BINDING types per RUST_DESIGN §7.1, and returns the integer
-    error code as its function result (matching the Rust `extern "C" fn
-    <name>(...) -> c_int` ABI in the scheme source).
+    to ISO_C_BINDING types, and returns the integer error code as its
+    function result (matching the Rust `extern "C" fn <name>(...) ->
+    c_int` ABI in the scheme source).
     """
     scheme_args = _scheme_args(header)
     hoisted_dims = _collect_hoisted_dims(scheme_args, lookup_strict, header)
@@ -122,7 +119,7 @@ def write_rust_scheme_call(header, outfile, errcode, errmsg, indent,
     subroutine body. Local FFI buffers must already have been declared
     by write_rust_local_buffers in the surrounding declaration section.
 
-    Layout (matches RUST_DESIGN.md §8.4.1):
+    Layout:
       1. `if (<errcode> == 0) then`
       2. Pre-call marshal statements (logical -> c_bool; string blank or
          copy-in via ccpp_rs_marshal_string; intent(inout) int/real
@@ -158,9 +155,9 @@ def write_rust_scheme_call(header, outfile, errcode, errmsg, indent,
             outfile.write(stmt, indent + 1)
         outfile.write("", indent + 1)
 
-    # 3. The bind(C) call. Built as a continued line for readability,
-    #    matching the §8.4.1 example. Hoisted-dim values appear first
-    #    in the call, matching their position in the interface decl.
+    # 3. The bind(C) call. Built as a continued line for readability.
+    #    Hoisted-dim values appear first in the call, matching their
+    #    position in the interface decl.
     hoisted_dims = _collect_hoisted_dims(args, lookup_strict, header)
     hoisted_call_args = [
         "int({0}, c_int)".format(lname) for (_, lname) in hoisted_dims
@@ -210,21 +207,27 @@ def group_uses_marshal_mod(rust_headers):
 
 def collect_rust_array_standard_names(rust_headers):
     """Return the set of standard_names that at least one Rust scheme in
-    the group consumes as a 2D array. Group.write uses this set to mark
-    the matching dummy arguments `contiguous` in the enclosing
+    the group consumes as a real-typed array. Group.write uses this set
+    to mark the matching dummy arguments `contiguous` in the enclosing
     subroutine's argument list, so the actual array pointer passed via
     `c_loc(...)` is guaranteed to be stride-1.
 
     Restricting to "only stdnames consumed by Rust schemes" is what
-    keeps Fortran-only groups byte-identical to the pre-Phase-2
-    baseline (CP-H verification gate G2).
+    keeps Fortran-only groups byte-identical to the pure-Fortran
+    baseline. Restricting further to `real` arrays avoids stamping
+    `contiguous` on DDT dummies (e.g. `ccpp_constituent_prop_ptr_t`),
+    where the attribute is legal but pointless and would needlessly
+    diverge from the Fortran-only baseline.
     """
     snames = set()
     for header in rust_headers:
         for var in _scheme_args(header):
             dims = var.get_dimensions()
-            if dims and len(dims) >= 1:
-                snames.add(var.get_prop_value("standard_name"))
+            if not dims:
+                continue
+            if var.get_prop_value("type") != "real":
+                continue
+            snames.add(var.get_prop_value("standard_name"))
     return snames
 
 
@@ -361,10 +364,9 @@ def _fortran_ffi_decl(var):
     dims = var.get_dimensions()
 
     if dims:
-        # Phase 2: 1D, 2D, and 3D arrays of real(kind_phys). The actual
-        # array is passed as (c_ptr, d1, ..., dN); the Rust side
+        # 1D, 2D, and 3D arrays of real(kind_phys). The actual array
+        # is passed as a (c_ptr, d1, ..., dN) tuple; the Rust side
         # reassembles it via ccpp_rs::Field{1,2,3}D::from_raw.
-        # Per RUST_DESIGN.md §9.1.
         if vtype == "ccpp_constituent_prop_ptr_t":
             # Treated below alongside the scalar DDT case — the opaque-
             # handle path uses (c_ptr, count) which mirrors the array
@@ -381,15 +383,15 @@ def _fortran_ffi_decl(var):
             emsg = (
                 "Rust scheme argument '{0}' (standard_name {1}) has "
                 "dimensions {2} of type/kind ({3}/{4}); only 1D, 2D, "
-                "and 3D arrays of real(kind_phys) are supported in "
-                "Phase 2 (RUST_DESIGN.md §9.1)."
+                "and 3D arrays of real(kind_phys) are currently "
+                "supported."
             ).format(lname, sname, dims, vtype, vkind)
             raise CCPPError(emsg)
 
     if vtype == "character":
         # Special case: errmsg gets two args (buf + len). All other
-        # character scalars also follow the same buf+len pattern, but
-        # Phase 1's scope only really exercises errmsg.
+        # character scalars also follow the same buf+len pattern,
+        # though in practice only errmsg is exercised today.
         return [
             "character(kind=c_char), dimension(*), intent(inout) :: {0}_buf".format(lname),
             "integer(c_int),                       value         :: {0}_len".format(lname),
@@ -400,7 +402,7 @@ def _fortran_ffi_decl(var):
         # count. Rust reassembles via ccpp_rs::ConstituentProps::from_raw.
         # The framework-side façade module ccpp_constituent_prop_ccapi.F90
         # provides bind(C) getter functions that Rust calls back into to
-        # access individual property fields. Per RUST_DESIGN.md §7.6.2.
+        # access individual property fields.
         return [
             "type(c_ptr),     value :: {0}_hdl".format(lname),
             "integer(c_int),  value :: {0}_count".format(lname),
@@ -410,8 +412,8 @@ def _fortran_ffi_decl(var):
     if key not in _TYPE_MAP:
         emsg = (
             "Rust scheme argument '{0}' (standard_name {1}) has "
-            "type/kind ({2}/{3}) which is not yet supported by the "
-            "Phase 1 type map."
+            "type/kind ({2}/{3}) which is not supported by the scalar "
+            "type map."
         ).format(lname, sname, vtype, vkind)
         raise CCPPError(emsg)
     base = _TYPE_MAP[key]
@@ -541,7 +543,7 @@ def _call_site_arg(var, title, lookup_local_name):
         # Non-errmsg character scalars: same buf+len pair.
         return "{0}_cbuf, &\n     int(size({0}_cbuf), c_int)".format(name)
     raise CCPPError(
-        "Internal error: no Phase 2 call-site marshaling for "
+        "Internal error: no call-site marshaling for "
         "variable '{0}' (type {1}, standard_name {2})".format(lname, vtype, sname)
     )
 
@@ -561,10 +563,10 @@ def _post_marshal_stmts(var, title, errcode_lname, errmsg_lname,
         # Arrays / DDTs were passed by reference; no unmarshal needed.
         return []
     if sname == _ERRMSG_SNAME:
-        # Per RUST_DESIGN.md §8.4.2 (mixed-group rules, item 5):
-        # only overwrite the host's errmsg if the Rust scheme actually
-        # reported an error. This preserves any informational message
-        # left behind by a preceding Fortran scheme that returned 0.
+        # In a mixed Rust/Fortran group, only overwrite the host's
+        # errmsg if the Rust scheme actually reported an error. This
+        # preserves any informational message left behind by a
+        # preceding Fortran scheme that returned 0.
         return [
             "if ({0} /= 0) then".format(errcode_lname),
             "   call ccpp_rs_unmarshal_string({0}_cbuf, {1})".format(

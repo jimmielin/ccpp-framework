@@ -8,8 +8,6 @@
 !! stub stands in. It hardcodes `c_double` because every fixture in
 !! the test tree builds with `kind_phys = REAL64`.
 !!
-!! Per RUST_DESIGN.md §7.2 + §11.2. CP-C of the Phase 1 plan.
-!!
 !! DO NOT check the production-emitted `ccpp_rust_kinds.F90` into
 !! version control under any circumstances — it is build-time
 !! generated and varies with `CAM_KIND_PHYS`. This stub stays under

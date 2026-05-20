@@ -1034,8 +1034,8 @@ class Var:
         If <contiguous> is True and the variable has at least one
         dimension, add the ``contiguous`` attribute. This is used by
         Group.write for dummies passed by reference to Rust schemes via
-        c_loc (RUST_DESIGN.md §9.1) — the Fortran compiler is then
-        responsible for stride-1 enforcement at the caller site."""
+        c_loc — the Fortran compiler is then responsible for stride-1
+        enforcement at the caller site."""
         stdname = self.get_prop_value('standard_name')
         if stdname in CCPP_CONSTANT_VARS:
             # There is no declaration line for a constant
@@ -1106,7 +1106,7 @@ class Var:
                 # Append contiguous + target for arrays passed by
                 # reference to Rust schemes via c_loc. Target is
                 # required because Fortran's c_loc demands a POINTER
-                # or TARGET argument. RUST_DESIGN.md §9.1.
+                # or TARGET argument.
                 intent_str = intent_str.rstrip() + ', contiguous, target '
             # end if
         elif not dummy:

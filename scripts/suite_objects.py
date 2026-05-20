@@ -1201,7 +1201,7 @@ class Scheme(SuiteObject):
         # end if
         # Rust schemes have no Fortran module to `use`; the bind(C)
         # interface block plays that role. Fortran schemes still
-        # require a module name as before. Per RUST_DESIGN.md §8.5.
+        # require a module name as before.
         self.__language = my_header.language
         self.__header = my_header
         if self.__language == 'fortran' and my_header.module is None:
@@ -1825,11 +1825,11 @@ class Scheme(SuiteObject):
         # Unused arguments are for consistent write interface
         # pylint: disable=unused-argument
         """Write code to call this Scheme to <outfile>"""
-        # Rust scheme Phase 1: scalar args only, no transforms / optional
-        # vars. The write_rust_scheme_call helper emits a self-contained
+        # Rust schemes: no argument transforms or optional vars. The
+        # write_rust_scheme_call helper emits a self-contained
         # `if (errcode == 0) then ... end if` block. Local FFI buffers
         # have already been declared by Group.write in the surrounding
-        # subroutine's declaration section. Per RUST_DESIGN.md §8.4.
+        # subroutine's declaration section.
         if self.__language == 'rust':
             from rust_interface_writer import write_rust_scheme_call
             cldicts = [self.__group, self.__group.call_list]
@@ -2334,7 +2334,7 @@ class Group(SuiteObject):
         # consults this dict to emit the bind(C) interface block. The
         # parallel `_local_schemes` tuple stays shape-uniform (its module
         # slot is None for Rust entries) so existing sort/modmax logic is
-        # undisturbed for Fortran-only groups. Per RUST_DESIGN.md §8.5.
+        # undisturbed for Fortran-only groups.
         self._rust_headers = {}
         self._host_vars = None
         self._host_ddts = None
@@ -2651,8 +2651,8 @@ class Group(SuiteObject):
         # Write out any use statements. _local_schemes entries are
         # uniform 3-tuples (module, sub_name, language). Rust entries
         # carry module=None and are partitioned out so that modmax /
-        # alignment / sort order for Fortran-only groups is byte-
-        # identical to the pre-Phase-1 behavior. Per RUST_DESIGN.md §8.5.
+        # alignment / sort order for Fortran-only groups remain
+        # byte-identical to the pure-Fortran behavior.
         fortran_schemes = [s for s in self._local_schemes
                            if s[2] == 'fortran']
         rust_schemes    = [s for s in self._local_schemes
@@ -2672,7 +2672,8 @@ class Group(SuiteObject):
         # end for
         # Rust scheme group-level imports + bind(C) interface block.
         # Emitted only if the group contains any Rust scheme so non-Rust
-        # groups remain byte-for-byte identical to today. RUST_DESIGN §8.4.
+        # groups remain byte-for-byte identical to the Fortran-only
+        # baseline.
         if rust_schemes:
             from rust_interface_writer import (write_rust_interface_block,
                                                group_uses_marshal_mod,
@@ -2707,7 +2708,7 @@ class Group(SuiteObject):
         # Bind(C) interface block — one function declaration per Rust
         # entry-point in this group. Placed in the group subroutine's
         # declaration section (Fortran allows interface blocks here as
-        # well as at module level). RUST_DESIGN.md §8.4.
+        # well as at module level).
         if rust_schemes:
             # Build the same strict-lookup closure used by Scheme.write
             # (suite_objects.py:Scheme.write) so the interface-block
@@ -2796,7 +2797,6 @@ class Group(SuiteObject):
         # in the declaration section (Fortran requires all declarations
         # before any executable statement); the matching marshal/call/
         # unmarshal block emitted by Scheme.write expects these names.
-        # Per RUST_DESIGN.md §8.4.1.
         if rust_schemes:
             from rust_interface_writer import write_rust_local_buffers
             outfile.write('! Local FFI buffers for Rust schemes', indent+1)

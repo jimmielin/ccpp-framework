@@ -9,12 +9,13 @@
 !! fixed-size `character(kind=c_char,len=1)` buffer for every
 !! character argument of a Rust scheme, marshals into / out of it via
 !! these helpers, and passes the buffer + length pair to Rust as
-!! `(*const c_char, c_int)` (Phase 1 scope: only intent(out) errmsg
-!! is exercised; the contract supports intent(in)/inout too).
+!! `(*const c_char, c_int)`. The contract covers intent(in), (out),
+!! and (inout); only intent(out) errmsg is exercised in the current
+!! test suite.
 !!
 !! Ownership: the buffer is always Fortran-owned. Rust writes into it
 !! and may NUL-terminate; Fortran reads back up to the first NUL,
-!! space-pads the rest. RUST_DESIGN.md §7.4.
+!! space-pads the rest.
 !<
 module ccpp_rs_marshal_mod
 

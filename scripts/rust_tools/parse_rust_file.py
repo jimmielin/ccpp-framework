@@ -33,7 +33,7 @@ def find_associated_rust_file(meta_path, source_path):
     """Return the path to the .rs file that pairs with `meta_path`, or
     None if no obvious candidate exists.
 
-    Search order, mirroring the conventions used by Phase 1 schemes:
+    Search order:
       1. <source_path>/<base>.rs            (single-file scheme)
       2. <source_path>/src/<base>.rs        (Cargo crate, <base>-named module)
       3. <source_path>/src/lib.rs           (Cargo crate root)

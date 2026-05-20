@@ -4,12 +4,11 @@
 // hand-written C stub `tiny_rust_stub.c` so this fixture does not
 // need rustc in the test toolchain.
 //
-// Phase 2 ABI with hoisted dimensions: dim extents (ncols, pver,
-// pcnst) come first as scalar args, then explicit scalars, then
-// data pointers, then cprops handle, then errmsg buffer. The cprops
-// handle still carries its own `_count` because
-// `number_of_ccpp_constituents` has no clean cross-host scalar
-// binding (see RUST_DESIGN.md Phase 2 cleanup).
+// ABI with hoisted dimensions: dim extents (ncols, pver, pcnst) come
+// first as scalar args, then explicit scalars, then data pointers,
+// then cprops handle, then errmsg buffer. The cprops handle still
+// carries its own `_count` because `number_of_ccpp_constituents` has
+// no clean cross-host scalar binding.
 
 #[no_mangle]
 pub extern "C" fn tiny_rust_init(

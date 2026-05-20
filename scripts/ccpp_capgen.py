@@ -564,7 +564,7 @@ def parse_scheme_files(scheme_filenames, run_env, skip_ddt_check=False,
         # Branch on language: Rust schemes have no Fortran source to parse;
         # the metadata is the contract. We only run a shallow regex check
         # that the declared scheme entry-points exist as #[no_mangle]
-        # exports in the .rs source. Phase 1 (RUST_DESIGN.md §8.5).
+        # exports in the .rs source.
         scheme_language = mtables[0].language
         mheaders = list()
         for sect in [x.sections() for x in mtables]:
